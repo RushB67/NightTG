@@ -8,11 +8,11 @@
 [![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-151C2C?style=for-the-badge&logo=windows&logoColor=2AABEE)](https://github.com/RushB67/NightTG/releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.12-8B5CF6?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-22C55E?style=for-the-badge)](LICENSE)
-[![Co-authored with Antigravity](https://img.shields.io/badge/Co--authored%20with-Antigravity%20AI-7C3AED?style=for-the-badge)](https://deepmind.google/)
+
 
 **Умный настольный автоответчик для личных сообщений в Telegram — отвечает только когда тебя нет в сети, не читает чаты и поддерживает любую нейросеть.**
 
-[⬇️ Скачать NightTG-win64.zip](https://github.com/RushB67/NightTG/releases/latest) · [🚀 Быстрый старт](#-быстрый-старт-за-5-минут) · [✨ Возможности](#-возможности) · [❓ FAQ](#-частые-вопросы) · [👥 Соучастники](#-соучастники)
+[⬇️ Скачать NightTG-win64.zip](https://github.com/RushB67/NightTG/releases/latest) · [🚀 Быстрый старт](#-быстрый-старт-за-5-минут) · [✨ Возможности](#-возможности) · [❓ FAQ](#-частые-вопросы) · [Contributors](#contributors)
 
 </div>
 
@@ -149,14 +149,14 @@ copy .env.example .env
 
 ---
 
-## 👥 Соучастники
+## Contributors
 
-| Участник | Роль |
-| :--- | :--- |
-| **[@RushB67](https://github.com/RushB67)** | Автор проекта, идея, дизайн-требования, тестирование в реальном Telegram |
-| **Antigravity (Google DeepMind)** | ИИ-соавтор: архитектура, реализация ядра и GUI, модульный рефакторинг, автотесты, сборка `.exe` и публикация релиза |
+- **[@RushB67](https://github.com/RushB67)** — автор проекта
+- **Antigravity (Google DeepMind)** — ИИ-соавтор
 
-> Примечание: в боковом блоке GitHub **Contributors** платформа отображает только реальные аккаунты GitHub, поэтому ИИ-соавтор указан в таблице выше и в `Co-authored-by` метаданных коммита.
+
+
+
 
 ## 📄 Лицензия
 
