@@ -89,6 +89,9 @@ class AsyncWorker:
         except ValueError as exc:
             logger.warning("Пропуск некорректного SKIP_IDS: %s", exc)
             skip_ids, skip_usernames = frozenset(), frozenset()
+        raw_deb = vals.get("DEBOUNCE_SEC", "").strip()
+        raw_grace = vals.get("OFFLINE_GRACE_SEC", "").strip()
+        raw_max_rep = vals.get("MAX_REPLIES_PER_CHAT", "").strip()
         return {
             "start_h": ns_h,
             "start_m": ns_m,
@@ -98,8 +101,9 @@ class AsyncWorker:
             "day_start_m": ds_m,
             "day_end_h": de_h,
             "day_end_m": de_m,
-            "debounce": int(vals.get("DEBOUNCE_SEC") or night_tg.DEBOUNCE_SEC),
-            "grace": int(vals.get("OFFLINE_GRACE_SEC") or night_tg.OFFLINE_GRACE_SEC),
+            "debounce": int(raw_deb) if raw_deb != "" else night_tg.DEBOUNCE_SEC,
+            "grace": int(raw_grace) if raw_grace != "" else night_tg.OFFLINE_GRACE_SEC,
+            "max_replies": int(raw_max_rep) if raw_max_rep != "" else night_tg.MAX_REPLIES_PER_CHAT,
             "skip_ids": skip_ids,
             "skip_usernames": skip_usernames,
             "work_mode": night_tg.parse_work_mode(vals.get("WORK_MODE", night_tg.DEFAULT_WORK_MODE)),
@@ -121,6 +125,7 @@ class AsyncWorker:
             day_end_minute=sc["day_end_m"],
             debounce_sec=sc["debounce"],
             offline_grace_sec=sc["grace"],
+            max_replies_per_chat=sc["max_replies"],
             work_mode=extra.pop("work_mode", sc["work_mode"]),
             **extra,
         )
@@ -293,6 +298,7 @@ class AsyncWorker:
         day_end_minute: int | None = None,
         debounce_sec: int | None = None,
         offline_grace_sec: int | None = None,
+        max_replies_per_chat: int | None = None,
         skip_ids: frozenset[int] | None = None,
         skip_usernames: frozenset[str] | None = None,
     ) -> bool:
@@ -330,6 +336,8 @@ class AsyncWorker:
             r.debounce_sec = debounce_sec
         if offline_grace_sec is not None:
             r.offline_grace_sec = offline_grace_sec
+        if max_replies_per_chat is not None:
+            r.max_replies_per_chat = max(0, int(max_replies_per_chat))
         if skip_ids is not None:
             r.skip_ids = frozenset(skip_ids)
         if skip_usernames is not None:

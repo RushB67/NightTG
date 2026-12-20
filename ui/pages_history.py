@@ -206,7 +206,7 @@ class HistoryPageMixin:
             replied = row.get("replied")
 
             if not replied:
-                badge_txt, badge_bg, badge_fg = "Без ответа (повтор)", PALETTE["card_alt"], PALETTE["text_muted"]
+                badge_txt, badge_bg, badge_fg = "Без ответа (лимит)", PALETTE["card_alt"], PALETTE["text_muted"]
             elif rkind == "media":
                 badge_txt, badge_bg, badge_fg = "📎 Медиа (без ИИ)", PALETTE["card_alt"], "#C4B5FD"
             elif rkind == "fallback":
@@ -285,7 +285,7 @@ class HistoryPageMixin:
             else:
                 ctk.CTkLabel(
                     reply_box,
-                    text="Уже отвечали в этом периоде — повторный ответ не отправлялся.",
+                    text="Достигнут лимит ответов на этот чат за период — повторный ответ не отправлялся.",
                     font=(FONT_UI, 11),
                     text_color=PALETTE["text_muted"],
                     anchor="w",

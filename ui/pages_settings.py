@@ -51,6 +51,7 @@ class SettingsPageMixin:
             "DAY_END_TIME": tk.StringVar(value=night_tg.DAY_END_TIME),
             "DEBOUNCE_SEC": tk.StringVar(value="25"),
             "OFFLINE_GRACE_SEC": tk.StringVar(value="180"),
+            "MAX_REPLIES_PER_CHAT": tk.StringVar(value=str(night_tg.MAX_REPLIES_PER_CHAT)),
         }
         self.preset_var = tk.StringVar(value="Google Gemini")
         self.show_secrets_var = tk.BooleanVar(value=False)
@@ -160,6 +161,25 @@ class SettingsPageMixin:
             if key in {"START_TIME", "END_TIME", "DAY_START_TIME", "DAY_END_TIME"}:
                 ent.bind("<KeyRelease>", lambda _e: self._update_schedule_gap_label())
 
+        ctk.CTkLabel(
+            sched_card,
+            text="Ответов на 1 чат (0 = без лимита)",
+            font=(FONT_UI, 10),
+            text_color=PALETTE["text_muted"],
+            anchor="w",
+        ).grid(row=5, column=0, columnspan=2, sticky="w", padx=(12, 4), pady=(3, 2))
+        ctk.CTkEntry(
+            sched_card,
+            textvariable=self.env_vars["MAX_REPLIES_PER_CHAT"],
+            height=28,
+            corner_radius=8,
+            fg_color=PALETTE["input"],
+            border_color=PALETTE["border_strong"],
+            text_color=PALETTE["text"],
+            font=(FONT_UI, 12, "bold"),
+            justify="center",
+        ).grid(row=5, column=2, sticky="ew", padx=(4, 12), pady=(3, 2))
+
         self.schedule_gap_lbl = ctk.CTkLabel(
             sched_card,
             text="Покрыто: 24/24 ч (пауз нет)",
@@ -169,7 +189,7 @@ class SettingsPageMixin:
             wraplength=260,
             justify="left",
         )
-        self.schedule_gap_lbl.grid(row=5, column=0, columnspan=3, sticky="w", padx=12, pady=(2, 8))
+        self.schedule_gap_lbl.grid(row=6, column=0, columnspan=3, sticky="w", padx=12, pady=(2, 8))
 
         ai_card = make_card(page)
         ai_card.grid(row=3, column=0, sticky="ew", pady=(0, 12))
@@ -506,7 +526,11 @@ class SettingsPageMixin:
                     raise ValueError(f"Поле «{label}»: {exc}") from exc
                 parsed_times[tkey] = (h, m)
                 vals[tkey] = night_tg.format_hhmm(h, m)
-            for key, lo, hi in (("DEBOUNCE_SEC", 0, 300), ("OFFLINE_GRACE_SEC", 0, 3600)):
+            for key, lo, hi in (
+                ("DEBOUNCE_SEC", 0, 300),
+                ("OFFLINE_GRACE_SEC", 0, 3600),
+                ("MAX_REPLIES_PER_CHAT", 0, 50),
+            ):
                 num = int(vals[key])
                 if not (lo <= num <= hi):
                     raise ValueError(f"{key} должен быть в диапазоне {lo}..{hi}")
@@ -533,6 +557,7 @@ class SettingsPageMixin:
             day_end_minute=de_m,
             debounce_sec=int(vals["DEBOUNCE_SEC"]),
             offline_grace_sec=int(vals["OFFLINE_GRACE_SEC"]),
+            max_replies_per_chat=int(vals["MAX_REPLIES_PER_CHAT"]),
             skip_ids=skip_ids,
             skip_usernames=skip_usernames,
         )
