@@ -370,18 +370,25 @@ class NightTGApp(
         work_mode = night_tg.parse_work_mode(vals.get("WORK_MODE", night_tg.DEFAULT_WORK_MODE))
         auto_period: str | None = None
 
+        raw_lim = vals.get("MAX_REPLIES_PER_CHAT", "").strip()
+        try:
+            rep_lim = max(0, int(raw_lim)) if raw_lim != "" else night_tg.MAX_REPLIES_PER_CHAT
+        except ValueError:
+            rep_lim = night_tg.MAX_REPLIES_PER_CHAT
+        lim_lbl = "∞" if rep_lim == 0 else str(rep_lim)
+
         if work_mode == "night":
             self.window_badge.configure(
                 text=f"  🌙 Ночной режим (вручную) · {now_local.strftime('%H:%M')}  ",
                 fg_color=PALETTE["violet_soft"], text_color="#C4B5FD",
             )
-            self.card_win_sub.configure(text="Всегда ночные стили · 1/ночь")
+            self.card_win_sub.configure(text=f"Всегда ночные стили · лимит {lim_lbl}/ночь")
         elif work_mode == "day":
             self.window_badge.configure(
                 text=f"  ☀ Дневной режим (вручную) · {now_local.strftime('%H:%M')}  ",
                 fg_color=PALETTE["accent_soft"], text_color=PALETTE["accent"],
             )
-            self.card_win_sub.configure(text="Всегда дневные стили · 1/день")
+            self.card_win_sub.configure(text=f"Всегда дневные стили · лимит {lim_lbl}/день")
         elif night_tg.is_in_time_window(now_min, night_tg.time_to_minutes(*ns_hm), night_tg.time_to_minutes(*ne_hm)):
             auto_period = "night"
             self.window_badge.configure(

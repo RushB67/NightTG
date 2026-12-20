@@ -58,6 +58,9 @@ DEFAULT_WORK_MODE = "auto"
 SUPPORTED_WORK_MODES = ("auto", "day", "night")
 DEBOUNCE_SEC = 25
 OFFLINE_GRACE_SEC = 180
+MAX_REPLIES_PER_CHAT = 1
+MAX_CHAT_CONTEXT_TURNS = 6
+MAX_CONTEXT_TURN_CHARS = 300
 MAX_INPUT_CHARS = 500
 MAX_SYSTEM_PROMPT_CHARS = 600
 MAX_LOG_TEXT_CHARS = 500
@@ -203,6 +206,7 @@ class Config:
     day_end_minute: int = 0
     debounce_sec: float = DEBOUNCE_SEC
     offline_grace_sec: float = OFFLINE_GRACE_SEC
+    max_replies_per_chat: int = MAX_REPLIES_PER_CHAT
 
 
 @dataclass(frozen=True)
@@ -607,6 +611,7 @@ def save_env_file(values: dict[str, str], env_path: Path | None = None) -> Path:
         f"DAY_END_TIME={format_hhmm(de_h, de_m)}",
         f"DEBOUNCE_SEC={values.get('DEBOUNCE_SEC', str(DEBOUNCE_SEC)).strip() or DEBOUNCE_SEC}",
         f"OFFLINE_GRACE_SEC={values.get('OFFLINE_GRACE_SEC', str(OFFLINE_GRACE_SEC)).strip() or OFFLINE_GRACE_SEC}",
+        f"MAX_REPLIES_PER_CHAT={values.get('MAX_REPLIES_PER_CHAT', str(MAX_REPLIES_PER_CHAT)).strip() or MAX_REPLIES_PER_CHAT}",
         "",
     ]
     target.write_text("\n".join(lines), encoding="utf-8")
@@ -634,6 +639,7 @@ def read_env_values(env_path: Path | None = None) -> dict[str, str]:
         "DAY_END_TIME": DAY_END_TIME,
         "DEBOUNCE_SEC": str(DEBOUNCE_SEC),
         "OFFLINE_GRACE_SEC": str(OFFLINE_GRACE_SEC),
+        "MAX_REPLIES_PER_CHAT": str(MAX_REPLIES_PER_CHAT),
     }
     if not target.exists():
         return defaults
@@ -775,6 +781,7 @@ def load_config(env_path: Path | None = None) -> Config:
     day_end_hour, day_end_minute = _parse_time_env("DAY_END_TIME", "DAY_END_HOUR", DAY_END_HOUR)
     debounce_sec = _parse_int_setting("DEBOUNCE_SEC", DEBOUNCE_SEC, 0, 300)
     offline_grace_sec = _parse_int_setting("OFFLINE_GRACE_SEC", OFFLINE_GRACE_SEC, 0, 3600)
+    max_replies_per_chat = _parse_int_setting("MAX_REPLIES_PER_CHAT", MAX_REPLIES_PER_CHAT, 0, 50)
     return Config(
         tg_api_id=api_id,
         tg_api_hash=api_hash,
@@ -798,6 +805,7 @@ def load_config(env_path: Path | None = None) -> Config:
         day_end_minute=day_end_minute,
         debounce_sec=debounce_sec,
         offline_grace_sec=offline_grace_sec,
+        max_replies_per_chat=max_replies_per_chat,
     )
 
 
@@ -838,6 +846,37 @@ def default_now_utc() -> datetime:
     return datetime.now(timezone.utc)
 
 
+_CONTEXT_ANTI_REPEAT_NOTE = (
+    "\n\nКонтекст: ты уже отвечал этому собеседнику выше в этом же диалоге. "
+    "НЕ повторяй дословно или перефразом свой предыдущий ответ — учитывай прошлые сообщения "
+    "и отвечай естественно, по-новому, реагируя именно на новое сообщение."
+)
+
+
+def strip_ai_badge(text: str, badge: str = AI_BADGE) -> str:
+    """Убирает хвостовую пометку (ai generated) перед передачей прошлого ответа в контекст ИИ."""
+    cleaned = (text or "").strip()
+    if cleaned.lower().endswith(badge.lower()):
+        return cleaned[: -len(badge)].strip()
+    return cleaned
+
+
+def _trim_history(
+    history: list[tuple[str, str]] | None,
+    max_turns: int = MAX_CHAT_CONTEXT_TURNS,
+    max_chars: int = MAX_CONTEXT_TURN_CHARS,
+) -> list[tuple[str, str]]:
+    if not history:
+        return []
+    out: list[tuple[str, str]] = []
+    for user_msg, bot_reply in history[-max_turns:]:
+        u = (user_msg or "").strip()[:max_chars]
+        a = strip_ai_badge(bot_reply)[:max_chars]
+        if u and a:
+            out.append((u, a))
+    return out
+
+
 class HttpAIClient:
     """Универсальный HTTP-клиент для OpenAI-совместимых API и Anthropic Claude (без лишних SDK)."""
 
@@ -875,21 +914,27 @@ class HttpAIClient:
         model: str,
         system_prompt: str = SYSTEM_PROMPT,
         max_tokens: int = 180,
+        history: list[tuple[str, str]] | None = None,
     ) -> str:
+        turns = _trim_history(history)
+        effective_prompt = (system_prompt + _CONTEXT_ANTI_REPEAT_NOTE) if (turns and system_prompt) else system_prompt
         if self.provider == "openai_compatible":
             url = f"{self.base_url}/chat/completions"
             headers = {"Content-Type": "application/json"}
             if self.api_key:
                 headers["Authorization"] = f"Bearer {self.api_key}"
             messages: list[dict[str, str]] = []
-            if system_prompt:
-                messages.append({"role": "system", "content": system_prompt})
+            if effective_prompt:
+                messages.append({"role": "system", "content": effective_prompt})
+            for prev_user, prev_assistant in turns:
+                messages.append({"role": "user", "content": prev_user})
+                messages.append({"role": "assistant", "content": prev_assistant})
             messages.append({"role": "user", "content": message})
             payload: dict[str, Any] = {
                 "model": model,
                 "messages": messages,
                 "max_tokens": max_tokens,
-                "temperature": 0.4,
+                "temperature": 0.55 if turns else 0.4,
             }
             data = self._post_json(url, headers, payload)
             choices = data.get("choices") or []
@@ -910,13 +955,18 @@ class HttpAIClient:
                 "x-api-key": self.api_key,
                 "anthropic-version": ANTHROPIC_VERSION,
             }
+            messages = []
+            for prev_user, prev_assistant in turns:
+                messages.append({"role": "user", "content": prev_user})
+                messages.append({"role": "assistant", "content": prev_assistant})
+            messages.append({"role": "user", "content": message})
             payload = {
                 "model": model,
-                "messages": [{"role": "user", "content": message}],
+                "messages": messages,
                 "max_tokens": max_tokens,
             }
-            if system_prompt:
-                payload["system"] = system_prompt
+            if effective_prompt:
+                payload["system"] = effective_prompt
             data = self._post_json(url, headers, payload)
             blocks = data.get("content") or []
             return "".join(
@@ -986,19 +1036,32 @@ def generate_reply_sync(
     model: str = DEFAULT_MODEL,
     max_input_chars: int = MAX_INPUT_CHARS,
     system_prompt: str = SYSTEM_PROMPT,
+    history: list[tuple[str, str]] | None = None,
 ) -> str:
     """Вызывает выбранную нейросеть (Gemini SDK или OpenAI-compatible/Anthropic HTTP)."""
     trimmed = message_batch[:max_input_chars]
+    turns = _trim_history(history)
     if isinstance(ai_client, HttpAIClient):
-        text = ai_client.generate(trimmed, model=model, system_prompt=system_prompt)
+        text = ai_client.generate(trimmed, model=model, system_prompt=system_prompt, history=turns)
         if not text:
             return FALLBACK_REPLY
         return append_ai_badge(_replace_if_refusal(text, system_prompt))
 
+    effective_prompt = (system_prompt + _CONTEXT_ANTI_REPEAT_NOTE) if (turns and system_prompt) else system_prompt
+    if turns:
+        lines = ["Предыдущие сообщения в этом диалоге:"]
+        for prev_user, prev_assistant in turns:
+            lines.append(f"Собеседник: {prev_user}")
+            lines.append(f"Ты уже ответил: {prev_assistant}")
+        lines.append(f"Новое сообщение собеседника: {trimmed}")
+        gemini_input = "\n".join(lines)
+    else:
+        gemini_input = trimmed
+
     interaction = ai_client.interactions.create(
         model=model,
-        system_instruction=system_prompt,
-        input=trimmed,
+        system_instruction=effective_prompt,
+        input=gemini_input,
         store=False,
     )
     text = (getattr(interaction, "output_text", None) or "").strip()
@@ -1043,6 +1106,7 @@ class NightResponder:
         end_hour: int = END_HOUR,
         debounce_sec: float = DEBOUNCE_SEC,
         offline_grace_sec: float = OFFLINE_GRACE_SEC,
+        max_replies_per_chat: int = MAX_REPLIES_PER_CHAT,
         max_input_chars: int = MAX_INPUT_CHARS,
         model: str = DEFAULT_MODEL,
         system_prompt: str = SYSTEM_PROMPT,
@@ -1072,6 +1136,7 @@ class NightResponder:
         self.end_hour = end_hour
         self.debounce_sec = debounce_sec
         self.offline_grace_sec = offline_grace_sec
+        self.max_replies_per_chat = max(0, int(max_replies_per_chat))
         self.max_input_chars = max_input_chars
         self.model = model
         self.system_prompt = normalize_system_prompt(system_prompt)
@@ -1094,6 +1159,8 @@ class NightResponder:
         self.buffers: dict[int, list[tuple[bool, str]]] = {}
         self.timers: dict[int, asyncio.Task[None]] = {}
         self.replied_tonight: set[tuple[str, int]] = set()
+        self.reply_counts: dict[tuple[str, int], int] = {}
+        self.chat_history: dict[tuple[str, int], list[tuple[str, str]]] = {}
         self._bot_sending_to: dict[int, int] = {}
         self._bot_sent_ids: set[int] = set()
         self._report_reschedule: asyncio.Event | None = None
@@ -1137,25 +1204,53 @@ class NightResponder:
         except OSError as exc:
             logger.warning("Не удалось подрезать %s: %s", self.log_path.name, exc)
 
+    def _can_reply_in_period(self, period_key: str, sender_id: int) -> bool:
+        if self.max_replies_per_chat <= 0:
+            return True
+        return self.reply_counts.get((period_key, sender_id), 0) < self.max_replies_per_chat
+
+    def _record_chat_turn(self, period_key: str, sender_id: int, incoming: str, replied: str) -> None:
+        key = (period_key, sender_id)
+        turns = self.chat_history.setdefault(key, [])
+        turns.append(((incoming or "").strip(), (replied or "").strip()))
+        if len(turns) > MAX_CHAT_CONTEXT_TURNS:
+            del turns[:-MAX_CHAT_CONTEXT_TURNS]
+
     def restore_replied_state(self, current_night: str) -> None:
-        """Восстанавливает список уже получивших ответ (с учётом личных ответов владельца)."""
+        """Восстанавливает счётчики и контекст уже получивших ответ (с учётом личных ответов владельца)."""
         for item in self._read_log_entries(current_night):
             sid = item.get("sender_id")
             if not isinstance(sid, int):
                 continue
+            key = (current_night, sid)
             if item.get("type") == "owner_reset":
-                self.replied_tonight.discard((current_night, sid))
+                self.replied_tonight.discard(key)
+                self.reply_counts.pop(key, None)
+                self.chat_history.pop(key, None)
             elif item.get("replied"):
-                self.replied_tonight.add((current_night, sid))
+                self.replied_tonight.add(key)
+                self.reply_counts[key] = self.reply_counts.get(key, 0) + 1
+                self._record_chat_turn(
+                    current_night,
+                    sid,
+                    str(item.get("text") or ""),
+                    str(item.get("replied") or ""),
+                )
 
     def reset_reply_limit_for_peer(self, peer_id: int, *, log_reset: bool = True) -> bool:
-        """Сбрасывает лимит автоответа для чата после личного ответа владельца."""
-        removed = [key for key in self.replied_tonight if key[1] == peer_id]
+        """Сбрасывает лимит автоответа и контекст чата после личного ответа владельца."""
+        removed = list(
+            {key for key in self.replied_tonight if key[1] == peer_id}
+            | {key for key in self.reply_counts if key[1] == peer_id}
+            | {key for key in self.chat_history if key[1] == peer_id}
+        )
         if not removed:
             return False
         now_local = self._now_local()
         for key in removed:
             self.replied_tonight.discard(key)
+            self.reply_counts.pop(key, None)
+            self.chat_history.pop(key, None)
             if log_reset:
                 self.log_entry(
                     {
@@ -1235,7 +1330,13 @@ class NightResponder:
             return self.day_system_prompt, DAY_MEDIA_REPLY, DAY_FALLBACK_REPLY
         return self.system_prompt, MEDIA_REPLY, FALLBACK_REPLY
 
-    async def _generate_ai_reply(self, payload: str, *, period: str = "night") -> tuple[str, str]:
+    async def _generate_ai_reply(
+        self,
+        payload: str,
+        *,
+        period: str = "night",
+        history: list[tuple[str, str]] | None = None,
+    ) -> tuple[str, str]:
         trimmed = payload[: self.max_input_chars]
         prompt, _media, fallback = self._period_defaults(period)
         try:
@@ -1246,6 +1347,7 @@ class NightResponder:
                 self.model,
                 self.max_input_chars,
                 prompt,
+                history,
             )
             if not text or text == FALLBACK_REPLY:
                 return fallback, "fallback"
@@ -1357,8 +1459,17 @@ class NightResponder:
             return {"would_reply": False, "reason": f"статус владельца: {reason}", "reply_preview": None, "llm_called": False}
 
         period_label = "дневной («занят»)" if period == "day" else "ночной"
-        if sender_id is not None and (pkey, sender_id) in self.replied_tonight:
-            already_msg = "сегодня днём этому отправителю уже отвечали" if period == "day" else "этой ночью этому отправителю уже отвечали"
+        if sender_id is not None and not self._can_reply_in_period(pkey, sender_id):
+            cnt = self.reply_counts.get((pkey, sender_id), 0)
+            already_msg = (
+                f"достигнут лимит ответов на этот чат ({cnt}/{self.max_replies_per_chat})"
+                if self.max_replies_per_chat > 1
+                else (
+                    "сегодня днём этому отправителю уже отвечали"
+                    if period == "day"
+                    else "этой ночью этому отправителю уже отвечали"
+                )
+            )
             return {"would_reply": False, "reason": already_msg, "reply_preview": None, "llm_called": False}
 
         _prompt, media_reply, _fallback = self._period_defaults(period)
@@ -1379,7 +1490,11 @@ class NightResponder:
                 "llm_called": False,
             }
 
-        reply_text, reply_kind = await self._generate_ai_reply(cleaned, period=period)
+        reply_text, reply_kind = await self._generate_ai_reply(
+            cleaned,
+            period=period,
+            history=self.chat_history.get((pkey, sender_id)) if sender_id is not None else None,
+        )
         return {
             "would_reply": True,
             "reason": f"прошёл все фильтры; режим: {period_label}, ответ: {reply_kind}",
@@ -1417,18 +1532,21 @@ class NightResponder:
         _prompt, media_reply, _fallback = self._period_defaults(period)
         combined_text = " / ".join(text for _, text in items)
         real_texts = [text for is_text, text in items if is_text]
-        already_replied = (pkey, sender_id) in self.replied_tonight
+        can_reply = self._can_reply_in_period(pkey, sender_id)
 
         replied_text: str | None = None
         reply_kind: str | None = None
 
-        if not already_replied:
+        if can_reply:
             if not real_texts:
                 replied_text = media_reply
                 reply_kind = "media"
             else:
                 ai_input = " / ".join(real_texts)[: self.max_input_chars]
-                replied_text, reply_kind = await self._generate_ai_reply(ai_input, period=period)
+                prior_turns = self.chat_history.get((pkey, sender_id))
+                replied_text, reply_kind = await self._generate_ai_reply(
+                    ai_input, period=period, history=prior_turns
+                )
 
             self._bot_sending_to[sender_id] = self._bot_sending_to.get(sender_id, 0) + 1
             try:
@@ -1445,17 +1563,32 @@ class NightResponder:
                 else:
                     self._bot_sending_to[sender_id] = left
             await self.set_offline()
-            self.replied_tonight.add((pkey, sender_id))
+            key = (pkey, sender_id)
+            self.replied_tonight.add(key)
+            self.reply_counts[key] = self.reply_counts.get(key, 0) + 1
+            self._record_chat_turn(pkey, sender_id, combined_text, replied_text)
             stat_key = {
                 "ai": "ai_replies",
                 "media": "media_replies",
                 "fallback": "fallback_replies",
             }.get(reply_kind, "ai_replies")
             self.stats[stat_key] += 1
-            logger.info("[replied:%s:%s] %s (%s)", period, reply_kind, display_name, sender_id)
+            logger.info(
+                "[replied:%s:%s #%d] %s (%s)",
+                period,
+                reply_kind,
+                self.reply_counts[key],
+                display_name,
+                sender_id,
+            )
         else:
             self.stats["logged_only"] += 1
-            logger.info("[log_only:%s] %s: уже отвечали в этом периоде", period, display_name)
+            logger.info(
+                "[log_only:%s] %s: достигнут лимит ответов (%d)",
+                period,
+                display_name,
+                self.max_replies_per_chat,
+            )
 
         self.log_entry(
             {
@@ -1563,6 +1696,12 @@ class NightResponder:
             await self.set_offline()
         self.replied_tonight = {
             key for key in self.replied_tonight if key[0] != done_night
+        }
+        self.reply_counts = {
+            key: val for key, val in self.reply_counts.items() if key[0] != done_night
+        }
+        self.chat_history = {
+            key: val for key, val in self.chat_history.items() if key[0] != done_night
         }
         self.last_report_night = done_night
         logger.info("Утренний отчёт за %s отправлен в Избранное ('me')", done_night)
@@ -1675,6 +1814,7 @@ async def run_app(
         end_hour=cfg.end_hour,
         debounce_sec=cfg.debounce_sec,
         offline_grace_sec=cfg.offline_grace_sec,
+        max_replies_per_chat=cfg.max_replies_per_chat,
         model=model,
         system_prompt=cfg.system_prompt,
         day_system_prompt=cfg.day_system_prompt,

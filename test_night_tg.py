@@ -1243,6 +1243,138 @@ class NightResponderTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(autostart.set_autostart_enabled(False, fake_lnk))
         self.assertFalse(fake_lnk.exists())
 
+    async def test_max_replies_per_chat_env_limits_and_restore(self) -> None:
+        env_path = Path(self.tmpdir.name) / ".env"
+        night_tg.save_env_file(
+            {
+                "TG_API_ID": "99999",
+                "TG_API_HASH": "abc123",
+                "AI_PROVIDER": "gemini",
+                "AI_API_KEY": "real_key",
+                "MAX_REPLIES_PER_CHAT": "3",
+            },
+            env_path,
+        )
+        loaded = night_tg.read_env_values(env_path)
+        self.assertEqual(loaded["MAX_REPLIES_PER_CHAT"], "3")
+        cfg = night_tg.load_config(env_path)
+        self.assertEqual(cfg.max_replies_per_chat, 3)
+
+        r = self._make_responder()
+        r.max_replies_per_chat = 2
+        r.work_mode = "day"
+        peer = FakeSender(555, "Мария", username="masha")
+
+        await r.on_message(FakeEvent(peer, "Привет 1"))
+        await self._flush_timers(r)
+        await r.on_message(FakeEvent(peer, "А что делаешь?"))
+        await self._flush_timers(r)
+        await r.on_message(FakeEvent(peer, "Ало 3"))
+        await self._flush_timers(r)
+        self.assertEqual(len(self.tg.sent_messages), 2)
+
+        dry = await r.dry_run_check("Ало 4", sender_id=555)
+        self.assertFalse(dry["would_reply"])
+        self.assertIn("2/2", dry["reason"])
+
+        r_restarted = self._make_responder()
+        r_restarted.max_replies_per_chat = 2
+        r_restarted.work_mode = "day"
+        pk = night_tg.day_key(self.now_local)
+        r_restarted.restore_replied_state(pk)
+        self.assertEqual(r_restarted.reply_counts[(pk, 555)], 2)
+        self.assertEqual(len(r_restarted.chat_history[(pk, 555)]), 2)
+
+        r_restarted.reset_reply_limit_for_peer(555, log_reset=False)
+        self.assertNotIn((pk, 555), r_restarted.reply_counts)
+        self.assertNotIn((pk, 555), r_restarted.chat_history)
+
+        r_unlim = self._make_responder()
+        r_unlim.max_replies_per_chat = 0
+        r_unlim.work_mode = "day"
+        for i in range(4):
+            await r_unlim.on_message(FakeEvent(peer, f"msg {i}"))
+            await self._flush_timers(r_unlim)
+        self.assertEqual(len(self.tg.sent_messages), 6)
+
+    async def test_chat_context_sent_and_anti_repeat_across_providers(self) -> None:
+        self.assertEqual(night_tg.strip_ai_badge("Ответ (AI GENERATED)"), "Ответ")
+        self.assertEqual(night_tg.strip_ai_badge("Обычный текст"), "Обычный текст")
+
+        # 1. NightResponder передаёт прошлый ответ в ИИ и сбрасывает контекст после личного ответа
+        seen_calls: list[dict] = []
+
+        class RecordingGemini:
+            def __init__(self) -> None:
+                self.interactions = self
+
+            def create(self, **kwargs):
+                seen_calls.append(kwargs)
+                return SimpleNamespace(output_text=f"Ответ #{len(seen_calls)}")
+
+        r = self._make_responder()
+        r.ai = RecordingGemini()
+        r.max_replies_per_chat = 3
+        r.work_mode = "night"
+        peer = FakeSender(777, "Иван", username="ivan")
+        await r.on_message(FakeEvent(peer, "Привет, ты спишь?"))
+        await self._flush_timers(r)
+        await r.on_message(FakeEvent(peer, "А когда ответишь?"))
+        await self._flush_timers(r)
+
+        self.assertEqual(len(seen_calls), 2)
+        self.assertEqual(seen_calls[0]["input"], "Привет, ты спишь?")
+        self.assertNotIn("НЕ повторяй", seen_calls[0]["system_instruction"])
+        self.assertIn("НЕ повторяй", seen_calls[1]["system_instruction"])
+        self.assertIn("Привет, ты спишь?", seen_calls[1]["input"])
+        self.assertIn("Ответ #1", seen_calls[1]["input"])
+        self.assertNotIn("(ai generated)", seen_calls[1]["input"])
+        self.assertIn("А когда ответишь?", seen_calls[1]["input"])
+
+        # 2. OpenAI-compatible и Anthropic получают настоящую multi-turn историю
+        captured_http: list[tuple[str, dict]] = []
+
+        class FakeSession:
+            def post(self, url, headers, json, timeout):
+                captured_http.append((url, json))
+                if "/chat/completions" in url:
+                    return SimpleNamespace(
+                        status_code=200,
+                        text="",
+                        json=lambda: {"choices": [{"message": {"content": "Новое сообщение"}}]},
+                    )
+                return SimpleNamespace(
+                    status_code=200,
+                    text="",
+                    json=lambda: {"content": [{"type": "text", "text": "Клод ответил иначе"}]},
+                )
+
+        oai = night_tg.HttpAIClient("openai_compatible", "k", "https://api.example.com/v1", session=FakeSession())
+        oai_reply = night_tg.generate_reply_sync(
+            oai,
+            "А во сколько?",
+            model="gpt-4o-mini",
+            history=[("Привет", "Сейчас сплю (ai generated)")],
+        )
+        self.assertEqual(oai_reply, "Новое сообщение (ai generated)")
+        oai_msgs = captured_http[0][1]["messages"]
+        self.assertEqual([m["role"] for m in oai_msgs], ["system", "user", "assistant", "user"])
+        self.assertEqual(oai_msgs[2]["content"], "Сейчас сплю")
+        self.assertIn("НЕ повторяй", oai_msgs[0]["content"])
+
+        ant = night_tg.HttpAIClient("anthropic", "k", "https://api.anthropic.com", session=FakeSession())
+        ant_reply = night_tg.generate_reply_sync(
+            ant,
+            "А срочно?",
+            model="claude-haiku-4-5",
+            history=[("Привет", "Занят днём (ai generated)")],
+        )
+        self.assertEqual(ant_reply, "Клод ответил иначе (ai generated)")
+        ant_msgs = captured_http[1][1]["messages"]
+        self.assertEqual([m["role"] for m in ant_msgs], ["user", "assistant", "user"])
+        self.assertEqual(ant_msgs[1]["content"], "Занят днём")
+        self.assertIn("НЕ повторяй", captured_http[1][1]["system"])
+
 
 if __name__ == "__main__":
     unittest.main()
